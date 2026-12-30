@@ -13,15 +13,16 @@ variable "zone_id" {
   type = string
 }
 
-# With the ezdns module (registry.terraform.io/modules/5xxeu/ezdns/cloudflare): the zone
-# name and the record names in Punycode, as Cloudflare expects them
+# With the ezdns module (registry.terraform.io/modules/5xxeu/ezdns/cloudflare): its
+# "idna" submodule (Terraform 1.9 or later) takes names in Unicode and converts them with
+# this provider
 module "dns" {
-  source  = "5xxeu/ezdns/cloudflare"
-  version = "~> 2.12"
+  source  = "5xxeu/ezdns/cloudflare//modules/dns/idna"
+  version = "~> 3.2"
 
   zone_id   = var.zone_id
-  zone_name = provider::idna::to_ascii("münchen.de")
+  zone_name = "münchen.de"
   records = {
-    (provider::idna::to_ascii("bücher")) = { A = [{ content = "192.0.2.1" }] }
+    "bücher" = { A = [{ content = "192.0.2.1" }] }
   }
 }
