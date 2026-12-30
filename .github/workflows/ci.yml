@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # New advisories appear without a commit
+  schedule:
+    - cron: "23 5 * * 1"
 
 permissions:
   contents: read
@@ -19,6 +22,8 @@ jobs:
           go-version-file: go.mod
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w ."; exit 1; }
+      - name: Modules are tidy and unmodified
+        run: go mod tidy -diff && go mod verify
       - run: go vet ./...
       - run: go build ./...
       - run: go test -count=1 ./internal/convert/
@@ -42,6 +47,39 @@ jobs:
           terraform_wrapper: false
       - run: go test -count=1 -v ./internal/provider/
 
+  opentofu:
+    name: Functions (opentofu ${{ matrix.tofu }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tofu: [1.7.0, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ matrix.tofu }}
+          tofu_wrapper: false
+      # The test harness looks for Terraform by default: point it at tofu and its registry
+      - run: |
+          TF_ACC_TERRAFORM_PATH="$(command -v tofu)" go test -count=1 -v ./internal/provider/
+        env:
+          TF_ACC_PROVIDER_HOST: registry.opentofu.org
+          TF_ACC_PROVIDER_NAMESPACE: hashicorp
+
+  vulnerabilities:
+    name: Vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
   docs:
     name: Docs
     runs-on: ubuntu-latest
@@ -56,7 +94,10 @@ jobs:
       - run: terraform fmt -check -recursive -diff examples
       - run: go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0 generate --provider-name idna
       - name: Check that docs are up to date
-        run: git diff --exit-code || { echo "docs are outdated, run tfplugindocs generate"; exit 1; }
+        # git diff alone misses a page that was never committed
+        run: |
+          changes=$(git status --porcelain --untracked-files=all)
+          [ -z "$changes" ] || { echo "$changes"; git diff; echo "docs are outdated, run tfplugindocs generate"; exit 1; }
 
   goreleaser:
     name: Release build (snapshot)
@@ -68,12 +109,9 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
-        with:
-          # An exact version: in the release it runs next to the signing key. Dependabot
-          # does not update this line; raise it by hand with the action
-          version: v2.18.2
-          args: release --snapshot --clean --skip=sign
+      - name: Install GoReleaser
+        run: .github/scripts/install-goreleaser.sh
+      - run: goreleaser release --snapshot --clean --skip=sign
 
   gitleaks:
     name: Gitleaks
@@ -100,7 +138,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [build, acceptance, docs, goreleaser, gitleaks]
+    needs: [build, acceptance, opentofu, vulnerabilities, docs, goreleaser, gitleaks]
     runs-on: ubuntu-latest
     steps:
       - name: Check that all jobs passed

@@ -12,14 +12,15 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
 
-// The functions through Terraform itself (provider-defined functions need 1.8)
+// The functions through Terraform or OpenTofu itself. Provider-defined functions need
+// Terraform 1.8 or OpenTofu 1.7, and the check compares the number of either CLI
 var factories = map[string]func() (tfprotov6.ProviderServer, error){
 	"idna": providerserver.NewProtocol6WithError(New("test")()),
 }
 
 func TestFunctions(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
-		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_8_0)},
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_7_0)},
 		ProtoV6ProviderFactories: factories,
 		Steps: []resource.TestStep{
 			{
@@ -49,7 +50,7 @@ output "zone_records" {
 
 func TestFunctionErrors(t *testing.T) {
 	resource.UnitTest(t, resource.TestCase{
-		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_8_0)},
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_7_0)},
 		ProtoV6ProviderFactories: factories,
 		Steps: []resource.TestStep{
 			{
