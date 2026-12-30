@@ -6,8 +6,8 @@ on:
 
 permissions:
   contents: write
-  # The CI result of the tagged commit
-  checks: read
+  # The CI run of the tagged commit
+  actions: read
   # Build provenance of the release archives
   id-token: write
   attestations: write
@@ -22,17 +22,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      # A tag is released only from a commit that passed CI. The latest run counts, so a
-      # re-run after a flaky failure is enough (latest by id: a queued run has no
-      # started_at yet). The tag usually follows the merge right away, while CI on main
-      # still runs, so this waits for it
+      # A tag is released only from a commit whose push to main passed the CI workflow.
+      # A check run is matched by name only, so the run of ci.yml itself is asked for.
+      # The tag usually follows the merge right away, while CI on main still runs, so
+      # this waits for it; a re-run of a failed CI run is enough
       - name: Wait for CI of the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in $(seq 1 60); do
-            conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?check_name=CI%20passed&per_page=100" \
-              --jq '[.check_runs[] | select(.app.slug == "github-actions")] | if length == 0 then "missing" else (sort_by(.id) | last | if .status != "completed" then "pending" elif .conclusion == "success" then "success" else "failure" end) end') ||
+            conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&branch=main&per_page=100" \
+              --jq '.workflow_runs | if length == 0 then "missing" else (sort_by(.id) | last | if .status != "completed" then "pending" elif .conclusion == "success" then "success" else "failure" end) end') ||
               conclusion="unavailable (API error)"
             case "$conclusion" in
               success) echo "CI passed for ${GITHUB_SHA}"; exit 0 ;;
@@ -41,11 +41,18 @@ jobs:
             echo "CI for ${GITHUB_SHA}: ${conclusion}, waiting (${attempt}/60)"
             sleep 30
           done
-          echo "No CI result for ${GITHUB_SHA} after 30 minutes"; exit 1
+          echo "No CI result for ${GITHUB_SHA} on main after 30 minutes"; exit 1
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+
+      # Everything that can fail on a download or a missing text runs before the key
+      - name: Install GoReleaser
+        run: .github/scripts/install-goreleaser.sh
+
+      - name: Release notes from CHANGELOG.md
+        run: .github/scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
 
       # The Terraform Registry verifies the SHA256SUMS signature with the public key
       # added to the namespace; the private key and its passphrase are repository secrets
@@ -56,12 +63,8 @@ jobs:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.PASSPHRASE }}
 
-      - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
-        with:
-          # An exact version: in the release it runs next to the signing key. Dependabot
-          # does not update this line; raise it by hand with the action
-          version: v2.18.2
-          args: release --clean
+      - name: Release
+        run: goreleaser release --clean --release-notes "$RUNNER_TEMP/release-notes.md"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}

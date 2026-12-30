@@ -1,15 +1,13 @@
 # Builds and signs the provider for the Terraform Registry (layout and checksums as the
 # Registry expects them); run by .github/workflows/release.yml on a v* tag.
 version: 2
-before:
-  hooks:
-    - go mod tidy
 builds:
   - env:
       - CGO_ENABLED=0
     mod_timestamp: "{{ .CommitTimestamp }}"
     flags:
       - -trimpath
+      - -mod=readonly
     ldflags:
       - -s -w -X main.version={{ .Version }}
     goos: [linux, darwin, windows, freebsd]
@@ -45,5 +43,3 @@ release:
   extra_files:
     - glob: terraform-registry-manifest.json
       name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
-changelog:
-  disable: true
