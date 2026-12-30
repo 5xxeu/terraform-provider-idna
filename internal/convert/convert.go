@@ -27,11 +27,21 @@ import (
 	"golang.org/x/text/unicode/bidi"
 )
 
-// UTS #46 lookup processing for one internationalized label
-var profile = idna.New(
-	idna.MapForLookup(),
-	idna.BidiRule(),
-	idna.Transitional(false),
+var (
+	// UTS #46 lookup processing for one internationalized label. The hyphen positions
+	// are checked by badHyphens: idna counts them in bytes, not in characters
+	profile = idna.New(
+		idna.MapForLookup(),
+		idna.BidiRule(),
+		idna.Transitional(false),
+		idna.CheckHyphens(false),
+	)
+	// The mapping step of UTS #46, for mappedLabel
+	mapping = idna.New(
+		idna.MapForLookup(),
+		idna.Transitional(false),
+		idna.CheckHyphens(false),
+	)
 )
 
 var (
@@ -43,7 +53,10 @@ var (
 	dots = strings.NewReplacer("。", ".", "．", ".", "｡", ".")
 )
 
-var errEmpty = errors.New("the name is empty")
+var (
+	errEmpty   = errors.New("the name is empty")
+	errInvalid = errors.New("the label is not a valid internationalized label (UTS #46: mapping, IDNA 2008 contexts, bidi rule, hyphens, Punycode)")
+)
 
 // ToASCII returns the ASCII form of a domain name: "münchen.de" is "xn--mnchen-3ya.de".
 // ASCII labels are only lower-cased. "@" and a trailing dot are kept.
@@ -110,14 +123,22 @@ func convertLabel(label string, index int) (ascii, unicode string, err error) {
 		}
 		return label, label, nil
 	case !isASCII(label) || strings.HasPrefix(strings.ToLower(label), "xn--"):
-		// An internationalized label: the IDNA rules apply
+		// An internationalized label: the IDNA rules apply.
+		// UTS #46 rejects an "xn--" label with other than ASCII after mapping; idna
+		// decodes it, which gives a different name ("xn--bücher-kva" is "bücêher")
+		if m := mappedLabel(label); strings.HasPrefix(m, "xn--") && !isASCII(m) {
+			return "", "", errors.New("the label starts with \"xn--\" but is not Punycode: it has characters outside ASCII")
+		}
 		ascii, err = profile.ToASCII(label)
 		if err != nil {
-			return "", "", errors.New("the label is not a valid internationalized label (UTS #46: mapping, IDNA 2008 contexts, bidi rule, hyphens, Punycode)")
+			return "", "", errInvalid
 		}
 		unicode, err = profile.ToUnicode(ascii)
 		if err != nil {
-			return "", "", errors.New("the label is not a valid internationalized label (UTS #46: mapping, IDNA 2008 contexts, bidi rule, hyphens, Punycode)")
+			return "", "", errInvalid
+		}
+		if strings.HasPrefix(ascii, "xn--") && badHyphens(unicode) {
+			return "", "", errors.New("the label is not a valid internationalized label: it starts or ends with \"-\", or has \"-\" as both its third and fourth character")
 		}
 		if len(ascii) > 63 {
 			return "", "", fmt.Errorf("the label is %d characters long in ASCII, more than the 63 a label can have", len(ascii))
@@ -137,6 +158,23 @@ func convertLabel(label string, index int) (ascii, unicode string, err error) {
 		}
 		return ascii, ascii, nil
 	}
+}
+
+// mappedLabel returns the label after UTS #46 mapping and normalization, before any
+// Punycode decoding. The leading "0" keeps an "xn--" prefix from being decoded; no
+// character composes with a digit, so the mapping of the label does not change
+func mappedLabel(label string) string {
+	// The error is left to the conversion of the label itself
+	m, _ := mapping.ToUnicode("0" + label)
+	return strings.TrimPrefix(m, "0")
+}
+
+// badHyphens is the CheckHyphens rule of UTS #46 for an internationalized label in its
+// Unicode form
+func badHyphens(label string) bool {
+	r := []rune(label)
+	return strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") ||
+		len(r) >= 4 && r[2] == '-' && r[3] == '-'
 }
 
 // isBidiName reports whether a label has a right-to-left character (bidi class R, AL or AN)
